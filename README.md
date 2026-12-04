@@ -1,0 +1,26 @@
+# Xóa bạn bè Facebook hàng loạt (Chrome extension)
+
+## Cài đặt
+1. Mở Chrome (hoặc Edge, Cốc Cốc) → vào `chrome://extensions`
+2. Bật **Developer mode** (Chế độ nhà phát triển) ở góc trên bên phải
+3. Bấm **Load unpacked** (Tải tiện ích đã giải nén) → chọn thư mục `fb-bulk-unfriend`
+4. **Tải lại (F5) tab Facebook** đang mở. Nên ghim icon tiện ích lên thanh công cụ (biểu tượng mảnh ghép 🧩 → ghim).
+
+## Sử dụng
+1. Vào **trang cá nhân của bạn → tab Bạn bè**.
+2. Bấm nút hồng **👥 Xóa bạn** ở góc dưới bên phải (hoặc bấm icon tiện ích trên thanh công cụ) → **Quét danh sách bạn bè**.
+   - Hoặc mở "Hoặc dán link hồ sơ" để dán danh sách link cần xóa (mỗi dòng một link).
+3. Lọc theo tên, tick chọn người muốn xóa → chỉnh thời gian chờ, số người tối đa → **Bắt đầu hủy kết bạn**.
+4. Tool lần lượt mở trang từng người → "Bạn bè" → "Hủy kết bạn" → "Xác nhận". Bấm **Dừng** bất cứ lúc nào.
+5. Bấm **Xuất log CSV** để lưu danh sách đã xóa.
+
+## Không thấy nút?
+- Đã bấm F5 tab Facebook sau khi cài/cập nhật chưa?
+- Ở `chrome://extensions`, tiện ích có bật không, có báo lỗi (nút "Errors") không?
+- Sau khi sửa code, bấm nút ↻ (Reload) của tiện ích rồi F5 lại Facebook.
+
+## Lưu ý
+- Hủy kết bạn **không thể hoàn tác**.
+- Facebook giới hạn thao tác; nên chờ ≥ 20 giây và ≤ 30–50 người/ngày. Gặp trang xác minh, tool tự dừng.
+- Tự động hóa thao tác có thể vi phạm Điều khoản của Facebook — chỉ dùng cho tài khoản của chính bạn.
+- Hỗ trợ giao diện Tiếng Việt và Tiếng Anh. Nếu Facebook đổi chữ trên nút, sửa mảng `TXT` đầu file `content.js`.
