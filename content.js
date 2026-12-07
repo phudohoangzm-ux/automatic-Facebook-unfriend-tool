@@ -10,6 +10,12 @@
     friendsBtn: ['Bạn bè', 'Friends'],
     unfriend: ['Hủy kết bạn', 'Unfriend'],
     confirm: ['Xác nhận', 'Confirm'],
+    // Post deletion
+    postActions: ['Hành động cho bài viết này', 'Actions for this post'],
+    trash: ['chuyển vào thùng rác', 'move to trash', 'move to recycle bin', 'xóa bài viết', 'xoá bài viết', 'delete post', 'delete'],
+    hide: ['ẩn khỏi trang cá nhân', 'hide from profile', 'ẩn khỏi dòng thời gian', 'hide from timeline'],
+    postConfirm: ['Chuyển', 'Move', 'Xóa', 'Xoá', 'Delete', 'Ẩn', 'Hide', 'Xác nhận', 'Confirm', 'OK'],
+    editProfile: ['Chỉnh sửa trang cá nhân', 'Edit profile'],
   };
   // Facebook warnings that mean "slow down" → stop immediately
   const BLOCKED_RE = /tạm thời bị chặn|bị hạn chế|quá nhanh|temporarily blocked|going too fast|misusing this feature|lạm dụng/i;
@@ -180,6 +186,108 @@
     return clickUnfriendAndConfirm();
   }
 
+  // ---------- Posts: delete / share removal on own profile timeline ----------
+  const lc = (s) => norm(s).normalize('NFC').toLowerCase();
+  const triedPostBtns = new WeakSet();
+
+  const POST_BTN_RE = /hành động cho bài viết|hành động với bài viết|actions for this post|tùy chọn khác cho bài viết|more options for this post|chỉnh sửa hoặc xóa bài viết/i;
+  const NOT_POST_RE = /bình luận|comment|bộ lọc|filter|ảnh bìa|cover|avatar|đại diện|tin nhắn|message|thông báo|notification/i;
+
+  function postButtonCandidates() {
+    const main = document.querySelector('[role="main"]') || document.body;
+    const out = [];
+    for (const b of main.querySelectorAll('[aria-label], [aria-haspopup="menu"]')) {
+      if (!visible(b)) continue;
+      const label = norm(b.getAttribute('aria-label'));
+      if (POST_BTN_RE.test(label)) { out.push(b); continue; }
+      // Fallback: a "..." menu button inside a feed post (aria-posinset), not a comment's
+      if (b.getAttribute('aria-haspopup') === 'menu' && !NOT_POST_RE.test(label) && b.closest('[aria-posinset]')
+          && !b.closest('[role="article"] [role="article"]')) out.push(b);
+    }
+    return out;
+  }
+
+  const findNextPostButton = () => postButtonCandidates().find((b) => !triedPostBtns.has(b)) || null;
+
+  // Report what the tool sees on this page, so a user can tell us why it fails.
+  async function diagnosePage() {
+    const main = document.querySelector('[role="main"]');
+    const lines = [
+      `URL: ${location.pathname}`,
+      `role=main: ${main ? 'có' : 'KHÔNG'}`,
+      `Nút "Chỉnh sửa trang cá nhân": ${main && findButton(main, TXT.editProfile) ? 'có' : 'KHÔNG'}`,
+      `Bài (aria-posinset): ${document.querySelectorAll('[aria-posinset]').length}, role=article: ${document.querySelectorAll('[role="article"]').length}`,
+    ];
+    const cands = postButtonCandidates();
+    lines.push(`Nút "…" của bài tìm được: ${cands.length}`);
+    const labels = new Map();
+    for (const b of (main || document.body).querySelectorAll('[aria-haspopup="menu"], [aria-label]')) {
+      if (!visible(b) || b.getAttribute('role') !== 'button') continue;
+      const l = norm(b.getAttribute('aria-label')) || '(không nhãn)';
+      labels.set(l, (labels.get(l) || 0) + 1);
+    }
+    lines.push('Nhãn các nút trên trang: ' + [...labels].slice(0, 25).map(([l, c]) => `${l}×${c}`).join(' | '));
+    if (cands[0]) {
+      cands[0].scrollIntoView({ block: 'center' });
+      await sleep(400);
+      cands[0].click();
+      await waitFor(() => [...document.querySelectorAll('[role="menuitem"]')].some(visible), 4000, 200);
+      const items = [...document.querySelectorAll('[role="menuitem"]')].filter(visible).map((el) => norm(el.innerText).slice(0, 40));
+      lines.push(`Menu bài đầu tiên (${norm(cands[0].getAttribute('aria-label'))}): ` + (items.join(' | ') || 'KHÔNG mở được menu'));
+      pressEscape();
+    }
+    return lines.join('\n');
+  }
+
+  function describePost(btn) {
+    const art = btn.closest('[role="article"]') || btn.closest('[aria-posinset]') || btn.parentElement;
+    let url = '';
+    for (const a of (art ? art.querySelectorAll('a[href]') : [])) {
+      const h = a.getAttribute('href') || '';
+      if (/\/posts\/|\/permalink|story_fbid|\/videos\/|\/photo|pfbid/.test(h)) { url = h.split('?')[0].startsWith('/') ? location.origin + h.split('?')[0] : h; break; }
+    }
+    const text = norm(art ? art.innerText : '').slice(0, 80);
+    return { art, url, name: text || '(bài viết)' };
+  }
+
+  const findMenuItem = (labels) => [...document.querySelectorAll('[role="menuitem"]')]
+    .find((el) => visible(el) && labels.some((t) => lc(el.innerText).startsWith(t)));
+
+  function findPostConfirmButton() {
+    for (const d of document.querySelectorAll('[role="dialog"]')) {
+      if (!visible(d)) continue;
+      const b = findButton(d, TXT.postConfirm);
+      if (b) return b;
+    }
+    return null;
+  }
+
+  // Opens the "..." menu of one post and moves it to trash (or hides it).
+  async function deleteOnePost(btn, allowHide) {
+    if (/checkpoint|login/.test(location.href)) throw new Error('STOP: Facebook yêu cầu xác minh/đăng nhập');
+    btn.scrollIntoView({ block: 'center' });
+    await sleep(rand(300, 600));
+    btn.click();
+    const menu = await waitFor(() => [...document.querySelectorAll('[role="menuitem"]')].some(visible), 5000, 200);
+    if (!menu) { pressEscape(); return { ok: false, msg: 'Không mở được menu "…" của bài viết' }; }
+    await sleep(rand(200, 400));
+    let item = findMenuItem(TXT.trash);
+    let action = 'Đã chuyển vào thùng rác';
+    if (!item && allowHide) { item = findMenuItem(TXT.hide); action = 'Đã ẩn khỏi trang cá nhân'; }
+    if (!item) { pressEscape(); return { ok: false, msg: 'Menu không có mục xóa/chuyển vào thùng rác (bài của người khác?)' }; }
+    item.click();
+
+    const confirmBtn = await waitFor(findPostConfirmButton, 5000, 200);
+    if (confirmBtn) {
+      await sleep(rand(300, 600));
+      confirmBtn.click();
+      await waitFor(() => !confirmBtn.isConnected || !visible(confirmBtn), 6000, 200);
+    }
+    await sleep(800);
+    if (blockedWarning()) throw new Error('STOP: Facebook cảnh báo thao tác quá nhanh / tạm chặn tính năng');
+    return { ok: true, msg: action };
+  }
+
   // ---------- UI ----------
   const host = document.createElement('div');
   host.id = 'bulk-unfriend-host';
@@ -191,7 +299,7 @@
   #fab { position: fixed; right: 20px; top: 50%; z-index: 2147483646; height: 44px; padding: 0 16px; border-radius: 22px;
          border: none; background: #e4405f; color: #fff; font-size: 14px; font-weight: 600; cursor: pointer; box-shadow: 0 4px 14px rgba(0,0,0,.3); }
   #fab:hover { background: #c9304d; }
-  #panel { position: fixed; right: 20px; top: 70px; z-index: 2147483647; width: 360px; max-height: calc(100vh - 90px); overflow: auto;
+  #panel { position: fixed; right: 20px; top: 70px; z-index: 2147483647; width: min(760px, calc(100vw - 40px)); max-height: calc(100vh - 90px); overflow: auto;
            background: #fff; color: #1c1e21; border-radius: 12px; box-shadow: 0 8px 30px rgba(0,0,0,.3); padding: 12px; }
   header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
   header b { font-size: 15px; }
@@ -213,10 +321,34 @@
   #log { max-height: 140px; overflow: auto; font-size: 12px; }
   .ok { color: #1a7f37; } .fail { color: #c62828; }
   .muted { color: #65676b; font-size: 12px; }
+  #cols { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; align-items: start; }
+  #paneF { order: 1; } #paneP { order: 2; }
+  @media (max-width: 760px) { #cols { grid-template-columns: 1fr; } }
+  h3 { margin: 0 0 4px; font-size: 14px; color: #e4405f; }
+  #plog { max-height: 160px; overflow: auto; font-size: 12px; }
 </style>
-<button id="fab" title="Xóa bạn bè hàng loạt">👥 Xóa bạn</button>
+<button id="fab" title="Xóa bạn bè & bài viết hàng loạt">🧹 Dọn dẹp FB</button>
 <div id="panel" hidden>
-  <header><b>Xóa bạn bè hàng loạt</b><button id="close" class="ghost">✕</button></header>
+  <header><b>Dọn dẹp Facebook</b><button id="close" class="ghost">✕</button></header>
+  <div id="cols">
+  <div id="paneP">
+    <h3>📝 Xóa bài viết / bài chia sẻ</h3>
+    <div class="sec">
+      <div class="muted">Mở <b>trang cá nhân của bạn</b> (tab Bài viết). Tool sẽ lần lượt bấm "…" trên từng bài viết / bài chia sẻ → <b>Chuyển vào thùng rác</b> → xác nhận. Bài trong thùng rác được giữ 30 ngày, có thể khôi phục ở Nhật ký hoạt động.</div>
+      <label class="mode"><input type="checkbox" id="pHide"><span>Bài không xóa được (vd. bài người khác đăng lên tường) thì <b>ẩn khỏi trang cá nhân</b></span></label>
+      <div class="row">Chờ giữa mỗi bài: <input id="pdmin" type="number" min="2" value="5"> – <input id="pdmax" type="number" min="2" value="10"> giây</div>
+      <div class="row">Tối đa mỗi lượt: <input id="pmax" type="number" min="1" value="50"> bài</div>
+    </div>
+    <div class="sec">
+      <div class="row"><button id="pstart" class="danger">Bắt đầu xóa bài viết</button><button id="pstop">Dừng</button><button id="pdiag">🔍 Kiểm tra trang</button></div>
+      <textarea id="pdiagOut" hidden readonly style="height:120px;font-size:11px"></textarea>
+      <div id="pstatus" style="margin:6px 0;font-weight:600"></div>
+      <div id="plog"></div>
+      <div class="row"><button id="pexport">Xuất log CSV</button></div>
+    </div>
+  </div>
+  <div id="paneF">
+  <h3>👥 Xóa bạn bè</h3>
   <div class="sec">
     <div class="muted">Mở trang hồ sơ của bạn → tab <b>Bạn bè</b>, rồi bấm Quét.</div>
     <div class="row"><button id="scan">Quét danh sách bạn bè</button><button id="stopScan" hidden>Dừng quét</button></div>
@@ -246,6 +378,8 @@
     <div id="status"></div>
     <div id="log"></div>
     <div class="row"><button id="export">Xuất log CSV</button></div>
+  </div>
+  </div>
   </div>
 </div>`;
   const attach = () => { if (!host.isConnected) (document.body || document.documentElement).appendChild(host); };
@@ -417,6 +551,87 @@
     const a = document.createElement('a');
     a.href = URL.createObjectURL(new Blob(['﻿' + csv], { type: 'text/csv' }));
     a.download = `unfriend-log-${Date.now()}.csv`;
+    a.click();
+  };
+
+  // ---------- Posts tab ----------
+
+  let postRunning = false;
+  const postLog = [];
+  const setPStatus = (t) => { $('pstatus').textContent = t; };
+  const renderPLog = () => {
+    $('plog').innerHTML = postLog.slice(-60).reverse().map((l) =>
+      `<div class="${l.ok ? 'ok' : 'fail'}">${l.ok ? '✔' : '✖'} ${esc(l.name)} — ${esc(l.msg)}</div>`).join('');
+  };
+
+  $('pstart').onclick = async () => {
+    if (postRunning) return;
+    const main = document.querySelector('[role="main"]') || document.body;
+    const ownProfile = !!findButton(main, TXT.editProfile);
+    if (!ownProfile && !confirm('Có vẻ đây KHÔNG phải trang cá nhân của bạn (không thấy nút "Chỉnh sửa trang cá nhân").\nVẫn tiếp tục?')) return;
+    if (!findNextPostButton()) {
+      window.scrollTo(0, Math.min(document.documentElement.scrollHeight, window.scrollY + 1500));
+      await sleep(2000);
+    }
+    if (!findNextPostButton()) { setPStatus('Không thấy bài viết nào (nút "…" của bài). Hãy cuộn xuống phần bài viết rồi thử lại, hoặc bấm "🔍 Kiểm tra trang" và gửi kết quả cho người hỗ trợ.'); return; }
+    const dmin = Math.max(2, +$('pdmin').value || 5);
+    const dmax = Math.max(dmin, +$('pdmax').value || 10);
+    const max = Math.max(1, +$('pmax').value || 50);
+    const allowHide = $('pHide').checked;
+    if (!confirm(`Xóa tối đa ${max} bài viết / bài chia sẻ trên trang cá nhân này?\n\nBài sẽ được chuyển vào thùng rác (khôi phục được trong 30 ngày). Chờ ${dmin}–${dmax} giây giữa mỗi bài.\nĐừng đóng hay chuyển trang trong lúc chạy.`)) return;
+
+    postRunning = true;
+    $('pstart').disabled = true;
+    let done = 0, misses = 0;
+    try {
+      while (postRunning && done < max) {
+        let btn = findNextPostButton();
+        for (let i = 0; !btn && postRunning && i < 6; i++) { // load more posts
+          setPStatus('Đang cuộn để tải thêm bài...');
+          window.scrollTo(0, document.documentElement.scrollHeight);
+          await sleep(rand(1500, 2500));
+          btn = findNextPostButton();
+        }
+        if (!btn) { setPStatus(`Hết bài để xóa. Đã xóa ${done} bài.`); break; }
+        if (!postRunning) break;
+        triedPostBtns.add(btn);
+        const info = describePost(btn);
+        setPStatus(`(${done + 1}/${max}) Đang xóa: ${info.name.slice(0, 40)}...`);
+        let res;
+        try { res = await deleteOnePost(btn, allowHide); } catch (e) { res = { ok: false, msg: e.message }; }
+        postLog.push({ name: info.name, url: info.url, ok: res.ok, msg: res.msg, at: Date.now() });
+        renderPLog();
+        if (res.msg.startsWith('STOP')) { setPStatus('Đã dừng: Facebook cảnh báo/yêu cầu xác minh. Hãy nghỉ vài giờ rồi chạy tiếp.'); break; }
+        if (res.ok) { done++; misses = 0; } else if (++misses >= 10) { setPStatus('Dừng: 10 bài liên tiếp không xóa được. Kiểm tra lại giao diện/ngôn ngữ Facebook.'); break; }
+        if (!postRunning || done >= max) break;
+        const until = Date.now() + rand(dmin, dmax) * 1000;
+        while (postRunning && Date.now() < until) {
+          setPStatus(`Đã xóa ${done}/${max}. Bài tiếp theo sau ${Math.ceil((until - Date.now()) / 1000)}s...`);
+          await sleep(500);
+        }
+      }
+      if (done >= max) setPStatus(`Đã đủ ${max} bài cho lượt này. Nên nghỉ một lúc rồi chạy tiếp.`);
+      else if (!postRunning) setPStatus(`Đã dừng. Đã xóa ${done} bài.`);
+    } finally {
+      postRunning = false;
+      $('pstart').disabled = false;
+    }
+  };
+  $('pdiag').onclick = async () => {
+    $('pdiagOut').hidden = false;
+    $('pdiagOut').value = 'Đang kiểm tra...';
+    try { $('pdiagOut').value = await diagnosePage(); } catch (e) { $('pdiagOut').value = 'Lỗi: ' + e.message; }
+    $('pdiagOut').select();
+  };
+  $('pstop').onclick = () => { postRunning = false; setPStatus('Đang dừng...'); };
+  $('pexport').onclick = () => {
+    if (!postLog.length) { setPStatus('Chưa có log.'); return; }
+    const q = (s) => `"${String(s).replace(/"/g, '""')}"`;
+    const csv = 'post,url,ok,message,time\n' + postLog.map((l) =>
+      [q(l.name), q(l.url), l.ok, q(l.msg), q(new Date(l.at).toLocaleString())].join(',')).join('\n');
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob(['\ufeff' + csv], { type: 'text/csv' }));
+    a.download = `delete-posts-log-${Date.now()}.csv`;
     a.click();
   };
 

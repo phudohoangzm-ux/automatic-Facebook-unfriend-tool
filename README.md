@@ -8,11 +8,18 @@
 
 ## Sử dụng
 1. Vào **trang cá nhân của bạn → tab Bạn bè**.
-2. Bấm nút hồng **👥 Xóa bạn** ở góc dưới bên phải (hoặc bấm icon tiện ích trên thanh công cụ) → **Quét danh sách bạn bè**.
+2. Bấm nút hồng **🧹 Dọn dẹp FB** ở góc dưới bên phải (hoặc bấm icon tiện ích trên thanh công cụ) → **Quét danh sách bạn bè**.
    - Hoặc mở "Hoặc dán link hồ sơ" để dán danh sách link cần xóa (mỗi dòng một link).
 3. Lọc theo tên, tick chọn người muốn xóa → chỉnh thời gian chờ, số người tối đa → **Bắt đầu hủy kết bạn**.
 4. Tool lần lượt mở trang từng người → "Bạn bè" → "Hủy kết bạn" → "Xác nhận". Bấm **Dừng** bất cứ lúc nào.
 5. Bấm **Xuất log CSV** để lưu danh sách đã xóa.
+
+## Xóa bài viết / bài chia sẻ trên trang cá nhân
+1. Vào **trang cá nhân của bạn** (tab Bài viết).
+2. Bấm nút hồng **🧹 Dọn dẹp FB** → bảng hiện **cả 2 phần**: bên trái *Xóa bạn bè*, bên phải *Xóa bài viết / bài chia sẻ*.
+3. Chỉnh thời gian chờ, số bài tối đa. Tick "ẩn khỏi trang cá nhân" nếu muốn ẩn luôn các bài không xóa được (vd. bài người khác đăng lên tường bạn).
+4. Bấm **Bắt đầu xóa bài viết**. Tool lần lượt bấm "…" của từng bài → "Chuyển vào thùng rác" → xác nhận, tự cuộn để tải thêm bài. Bấm **Dừng** bất cứ lúc nào.
+5. Bài trong thùng rác được Facebook giữ 30 ngày — có thể khôi phục ở **Nhật ký hoạt động → Thùng rác**.
 
 ## Không thấy nút?
 - Đã bấm F5 tab Facebook sau khi cài/cập nhật chưa?

@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Xóa bạn bè Facebook hàng loạt",
-  "version": "1.1.0",
-  "description": "Chọn nhiều bạn bè và hủy kết bạn tự động, có giãn cách thời gian để tránh bị Facebook hạn chế.",
+  "version": "1.2.2",
+  "description": "Hủy kết bạn hàng loạt và xóa bài viết/bài chia sẻ trên trang cá nhân, có giãn cách thời gian để tránh bị Facebook hạn chế.",
   "permissions": ["storage", "scripting"],
   "host_permissions": ["https://www.facebook.com/*", "https://web.facebook.com/*"],
   "action": { "default_title": "Mở bảng Xóa bạn bè hàng loạt" },
