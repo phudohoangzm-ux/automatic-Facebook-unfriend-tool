@@ -28,6 +28,7 @@
    - Chạy theo **đợt** (mặc định 50 bài), xong mỗi đợt **nghỉ 10 giây** rồi tự chạy tiếp.
    - Khi không thấy bài mới, tool **tự tải lại trang** (tối đa 2 lần liên tiếp) để quét và xóa tiếp; vẫn hết bài thì dừng và **thông báo hoàn tất** (khung thông báo + tiêu đề tab).
    - Bỏ tick "Tự động chạy tiếp" nếu chỉ muốn xóa 1 đợt.
+   - Có thể **chuyển sang tab khác** để dùng, tool vẫn chạy miễn là **không đóng tab Facebook**. Nếu Facebook không tải thêm bài khi tab bị ẩn, tool tự tải lại trang để xóa tiếp. Muốn chạy nhanh nhất thì mở Facebook ở một **cửa sổ riêng**.
 5. Bài trong thùng rác được Facebook giữ 30 ngày — có thể khôi phục ở **Nhật ký hoạt động → Thùng rác**.
 
 ## Không thấy nút?

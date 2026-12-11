@@ -9,3 +9,13 @@ chrome.action.onClicked.addListener(async (tab) => {
     try { await chrome.tabs.sendMessage(tab.id, { type: 'toggle-panel' }); } catch {}
   }
 });
+
+// Timer for content scripts in background tabs. Chrome throttles setTimeout in hidden
+// tabs (down to once a minute), which froze runs when the user switched tabs. A message
+// reply from here is not throttled, so the Facebook tab keeps working while hidden.
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (msg && msg.type === 'sleep') {
+    setTimeout(() => sendResponse(true), Math.min(Math.max(0, +msg.ms || 0), 25000));
+    return true; // keep the channel open until we answer
+  }
+});

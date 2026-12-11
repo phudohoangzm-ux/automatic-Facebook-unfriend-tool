@@ -16,7 +16,8 @@
     confirm: ['Xác nhận', 'Confirm'],
     // Post deletion
     postActions: ['Hành động cho bài viết này', 'Actions for this post'],
-    trash: ['chuyển vào thùng rác', 'move to trash', 'move to recycle bin', 'xóa bài viết', 'xoá bài viết', 'delete post', 'delete'],
+    trash: ['chuyển vào thùng rác', 'move to trash', 'move to recycle bin', 'xóa bài viết', 'xoá bài viết', 'delete post',
+      'xóa ảnh', 'xoá ảnh', 'delete photo', 'xóa video', 'xoá video', 'delete video', 'delete'],
     hide: ['ẩn khỏi trang cá nhân', 'hide from profile', 'ẩn khỏi dòng thời gian', 'hide from timeline'],
     postConfirm: ['Chuyển', 'Move', 'Xóa', 'Xoá', 'Delete', 'Ẩn', 'Hide', 'Xác nhận', 'Confirm', 'OK'],
     editProfile: ['Chỉnh sửa trang cá nhân', 'Edit profile'],
@@ -30,7 +31,20 @@
     'policies', 'ads', 'business', 'hashtag', 'search', 'home.php', 'fundraisers',
   ]);
 
-  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  // Chrome throttles timers in background tabs (after ~5 min: once per minute), which made
+  // runs look frozen. While the tab is hidden, the extension's service worker wakes us instead.
+  const bgSleep = (ms) => new Promise((r) => {
+    let done = false;
+    const finish = () => { if (!done) { done = true; r(); } };
+    try {
+      chrome.runtime.sendMessage({ type: 'sleep', ms }, () => { void chrome.runtime.lastError; finish(); });
+    } catch { setTimeout(finish, ms); }
+  });
+  async function sleep(ms) {
+    if (!document.hidden) return new Promise((r) => setTimeout(r, ms));
+    const end = Date.now() + ms;
+    while (Date.now() < end) await bgSleep(Math.min(20000, end - Date.now()));
+  }
   const rand = (a, b) => Math.floor(a + Math.random() * (b - a + 1));
   const norm = (s) => (s || '').replace(/\s+/g, ' ').trim();
   const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -125,7 +139,13 @@
   const blockedWarning = () => [...document.querySelectorAll('[role="dialog"], [role="alertdialog"]')]
     .some((d) => visible(d) && BLOCKED_RE.test(d.innerText || ''));
 
-  const pressEscape = () => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true }));
+  const pressEscape = () => {
+    const targets = new Set([document.activeElement, ...document.querySelectorAll('[role="menu"]'), document]);
+    for (const t of targets) {
+      if (t) t.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true }));
+    }
+  };
+  const menuOpen = () => [...document.querySelectorAll('[role="menuitem"]')].some(visible);
 
   // Menu "Hủy kết bạn" → dialog "Xác nhận". Shared by both modes.
   async function clickUnfriendAndConfirm() {
@@ -252,9 +272,13 @@
     return out;
   }
 
-  const postKey = (info) => info.url || info.name;
+  const postKey = (info) => info.url || null;
   const findNextPostButton = (skip) => postButtonCandidates()
-    .find((b) => !triedPostBtns.has(b) && !(skip && skip.has(postKey(describePost(b))))) || null;
+    .find((b) => {
+      if (triedPostBtns.has(b)) return false;
+      const k = skip && skip.size ? postKey(describePost(b)) : null;
+      return !(k && skip.has(k));
+    }) || null;
 
   // Report what the tool sees on this page, so a user can tell us why it fails.
   async function diagnosePage() {
@@ -286,15 +310,30 @@
     return lines.join('\n');
   }
 
+  // A stable, unique id for a post link (or '' if the link has none). Query strings are kept
+  // where the id lives in them (photo.php?fbid=…, permalink.php?story_fbid=…).
+  function postIdFromHref(h) {
+    let u;
+    try { u = new URL(h, location.origin); } catch { return ''; }
+    const q = u.searchParams;
+    const qid = q.get('story_fbid') || q.get('fbid') || q.get('v');
+    if (qid) return `${u.pathname}?id=${qid}`;
+    const m = u.pathname.match(/\/(?:posts|videos|reel|permalink)\/([^/]+)/) || u.pathname.match(/(pfbid\w+)/);
+    return m ? `${u.pathname.split('/').slice(0, 4).join('/')}` : '';
+  }
+
   function describePost(btn) {
     const art = btn.closest('[role="article"]') || btn.closest('[aria-posinset]') || btn.parentElement;
     let url = '';
     for (const a of (art ? art.querySelectorAll('a[href]') : [])) {
-      const h = a.getAttribute('href') || '';
-      if (/\/posts\/|\/permalink|story_fbid|\/videos\/|\/photo|pfbid/.test(h)) { url = h.split('?')[0].startsWith('/') ? location.origin + h.split('?')[0] : h; break; }
+      const id = postIdFromHref(a.getAttribute('href') || '');
+      if (id) { url = id; break; }
     }
-    const text = norm(art ? art.innerText : '').slice(0, 80);
-    return { art, url, name: text || '(bài viết)' };
+    // Facebook hides real text behind junk like "Facebook Facebook Facebook…": strip it for the log
+    let text = norm(art ? art.innerText : '').replace(/(\bFacebook\b\s*){2,}/g, ' ');
+    text = norm(text).slice(0, 80);
+    if (text.replace(/[^\p{L}\p{N}]/gu, '').length < 3) text = url ? `Bài ${url}` : '(bài viết)';
+    return { art, url, name: text };
   }
 
   const findMenuItem = (labels) => [...document.querySelectorAll('[role="menuitem"]')]
@@ -312,16 +351,23 @@
   // Opens the "..." menu of one post and moves it to trash (or hides it).
   async function deleteOnePost(btn, allowHide) {
     if (/checkpoint|login/.test(location.href)) throw new Error('STOP: Facebook yêu cầu xác minh/đăng nhập');
+    if (menuOpen()) { pressEscape(); await waitFor(() => !menuOpen(), 2000, 200); }
     btn.scrollIntoView({ block: 'center' });
     await sleep(rand(300, 600));
     btn.click();
-    const menu = await waitFor(() => [...document.querySelectorAll('[role="menuitem"]')].some(visible), 5000, 200);
+    let menu = await waitFor(menuOpen, 5000, 200);
+    if (!menu && btn.isConnected) { btn.click(); menu = await waitFor(menuOpen, 4000, 200); } // one retry
     if (!menu) { pressEscape(); return { ok: false, msg: 'Không mở được menu "…" của bài viết' }; }
     await sleep(rand(200, 400));
-    let item = findMenuItem(TXT.trash);
+    let item = await waitFor(() => findMenuItem(TXT.trash), 2500, 200);
     let action = 'Đã chuyển vào thùng rác';
     if (!item && allowHide) { item = findMenuItem(TXT.hide); action = 'Đã ẩn khỏi trang cá nhân'; }
-    if (!item) { pressEscape(); return { ok: false, msg: 'Menu không có mục xóa/chuyển vào thùng rác (bài của người khác?)' }; }
+    if (!item) {
+      const seen = [...document.querySelectorAll('[role="menuitem"]')].filter(visible)
+        .map((el) => norm(el.innerText).split(' ').slice(0, 5).join(' ')).slice(0, 6).join(' | ');
+      pressEscape();
+      return { ok: false, skip: true, msg: `Bỏ qua: menu không có mục xóa (menu có: ${seen || 'trống'})` };
+    }
     item.click();
 
     const confirmBtn = await waitFor(findPostConfirmButton, 5000, 200);
@@ -671,7 +717,7 @@
 
   async function finishPosts(job, msg) {
     postRunning = false;
-    if (job) { job.running = false; await pstore.set(job); renderPTotal(job); }
+    if (job) { job.running = false; job.lastMsg = msg; await pstore.set(job); renderPTotal(job); }
     $('pstart').disabled = false;
     openPanel();
     notify(msg, true);
@@ -713,7 +759,11 @@
       if (!job.running) { postRunning = false; break; } // Stop pressed meanwhile
       job.log = [...(job.log || []), { name: info.name, url: info.url, ok: res.ok, msg: res.msg, at: Date.now() }].slice(-500);
       if (res.ok) { job.total++; job.batch++; job.emptyReloads = 0; misses = 0; }
-      else { skip.add(postKey(info)); job.skip = [...skip].slice(-1000); misses++; }
+      else {
+        const k = postKey(info);
+        if (k) { skip.add(k); job.skip = [...skip].slice(-1000); }
+        if (!res.skip) misses++;
+      }
       await pstore.set(job);
       postLog = job.log; renderPLog(); renderPTotal(job);
 
@@ -770,8 +820,12 @@
     const job = await pstore.get();
     if (!job) return;
     postLog = job.log || []; renderPLog(); renderPTotal(job);
-    if (!job.running) return;
-    if (location.pathname + location.search !== job.path) { job.running = false; await pstore.set(job); return; }
+    if (!job.running) { if (job.lastMsg) setPStatus(job.lastMsg); return; }
+    if (location.pathname !== job.path.split('?')[0]) {
+      job.running = false; job.lastMsg = 'Đã dừng vì trang đã chuyển sang địa chỉ khác.'; await pstore.set(job);
+      setPStatus(job.lastMsg);
+      return;
+    }
     openPanel();
     notify('Đã tải lại trang — tiếp tục quét và xóa bài...');
     await sleep(4000); // let the timeline render

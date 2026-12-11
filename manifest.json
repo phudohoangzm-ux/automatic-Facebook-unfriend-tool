@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Xóa bạn bè Facebook hàng loạt",
-  "version": "1.4.0",
+  "version": "1.4.2",
   "description": "Hủy kết bạn hàng loạt và xóa bài viết/bài chia sẻ trên trang cá nhân, có giãn cách thời gian để tránh bị Facebook hạn chế.",
   "permissions": ["storage", "scripting"],
   "host_permissions": ["https://www.facebook.com/*", "https://web.facebook.com/*"],
