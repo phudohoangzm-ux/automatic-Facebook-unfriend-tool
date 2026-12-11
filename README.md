@@ -14,11 +14,20 @@
 4. Tool lần lượt mở trang từng người → "Bạn bè" → "Hủy kết bạn" → "Xác nhận". Bấm **Dừng** bất cứ lúc nào.
 5. Bấm **Xuất log CSV** để lưu danh sách đã xóa.
 
+## Bỏ theo dõi người & Trang (mục "Đang theo dõi")
+1. Vào trang cá nhân → **Bạn bè → Đang theo dõi** (hoặc bấm nút **Mở mục Đang theo dõi** trong bảng tool).
+2. Bấm **Quét danh sách đang mở**. Các mục quét được có nhãn **[Theo dõi]**; có thể quét thêm tab Bạn bè, danh sách sẽ gộp lại.
+3. Chọn rồi bấm **Bắt đầu hủy kết bạn / bỏ theo dõi**: bạn bè sẽ bị hủy kết bạn, mục [Theo dõi] sẽ bị bỏ theo dõi / bỏ thích.
+   - Chế độ **Nhanh** chỉ xử lý được mục thuộc tab đang mở; danh sách gộp cả 2 loại thì dùng chế độ **Từng trang**.
+
 ## Xóa bài viết / bài chia sẻ trên trang cá nhân
 1. Vào **trang cá nhân của bạn** (tab Bài viết).
 2. Bấm nút hồng **🧹 Dọn dẹp FB** → bảng hiện **cả 2 phần**: bên trái *Xóa bạn bè*, bên phải *Xóa bài viết / bài chia sẻ*.
 3. Chỉnh thời gian chờ, số bài tối đa. Tick "ẩn khỏi trang cá nhân" nếu muốn ẩn luôn các bài không xóa được (vd. bài người khác đăng lên tường bạn).
 4. Bấm **Bắt đầu xóa bài viết**. Tool lần lượt bấm "…" của từng bài → "Chuyển vào thùng rác" → xác nhận, tự cuộn để tải thêm bài. Bấm **Dừng** bất cứ lúc nào.
+   - Chạy theo **đợt** (mặc định 50 bài), xong mỗi đợt **nghỉ 10 giây** rồi tự chạy tiếp.
+   - Khi không thấy bài mới, tool **tự tải lại trang** (tối đa 2 lần liên tiếp) để quét và xóa tiếp; vẫn hết bài thì dừng và **thông báo hoàn tất** (khung thông báo + tiêu đề tab).
+   - Bỏ tick "Tự động chạy tiếp" nếu chỉ muốn xóa 1 đợt.
 5. Bài trong thùng rác được Facebook giữ 30 ngày — có thể khôi phục ở **Nhật ký hoạt động → Thùng rác**.
 
 ## Không thấy nút?

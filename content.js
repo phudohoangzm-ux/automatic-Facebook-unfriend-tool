@@ -9,6 +9,10 @@
   const TXT = {
     friendsBtn: ['Bạn bè', 'Friends'],
     unfriend: ['Hủy kết bạn', 'Unfriend'],
+    // "Following" tab: people & Pages you follow
+    followingBtn: ['Đang theo dõi', 'Following', 'Đã thích', 'Liked', 'Đã theo dõi'],
+    unfollow: ['Bỏ theo dõi', 'Unfollow', 'Bỏ thích', 'Unlike'],
+    followAgain: ['Theo dõi', 'Follow', 'Thích', 'Like'],
     confirm: ['Xác nhận', 'Confirm'],
     // Post deletion
     postActions: ['Hành động cho bài viết này', 'Actions for this post'],
@@ -49,6 +53,11 @@
 
   const isFriendsPage = () =>
     /\/friends/.test(location.pathname) || new URL(location.href).searchParams.get('sk') === 'friends';
+  const isFollowingPage = () =>
+    /\/following|\/likes|\/friends_following/.test(location.pathname)
+    || /^(following|likes|friends_following|likes_all)$/.test(new URL(location.href).searchParams.get('sk') || '');
+  const isListPage = () => isFriendsPage() || isFollowingPage();
+  const kindLabel = (k) => (k === 'follow' ? 'Theo dõi' : 'Bạn bè');
 
   // ---------- Profile URL handling ----------
   function toProfileUrl(href) {
@@ -80,12 +89,13 @@
   function collect(into) {
     const main = document.querySelector('[role="main"]') || document.body;
     const own = ownIdentifiers();
+    const kind = isFollowingPage() ? 'follow' : 'friend';
     for (const a of main.querySelectorAll('a[href]')) {
       const name = norm(a.innerText);
       if (!name || name.length > 80 || /bạn chung|mutual/i.test(name)) continue;
       const url = toProfileUrl(a.getAttribute('href'));
       if (!url || own.has(url) || into.has(url)) continue;
-      into.set(url, { url, name, checked: false });
+      into.set(url, { url, name, kind, checked: false });
     }
     return into;
   }
@@ -135,11 +145,46 @@
     return { ok: true, msg: 'Đã hủy kết bạn' };
   }
 
+  // ---------- Unfollow (people & Pages from the "Following" tab) ----------
+  const findMenuItemByText = (labels) => [...document.querySelectorAll('[role="menuitem"]')]
+    .find((el) => visible(el) && labels.some((t) => norm(el.innerText).startsWith(t)));
+
+  // Called right after clicking the "Đang theo dõi"/"…" button.
+  async function clickUnfollow(btn) {
+    // Either a menu opens ("Bỏ theo dõi"), or the button itself toggles to "Theo dõi".
+    const item = await waitFor(() => findMenuItemByText(TXT.unfollow)
+      || (btn && (!btn.isConnected || TXT.followAgain.includes(norm(btn.innerText)) || TXT.followAgain.includes(norm(btn.getAttribute('aria-label'))))), 5000, 200);
+    if (!item) { pressEscape(); return { ok: false, msg: 'Không thấy mục "Bỏ theo dõi" trong menu' }; }
+    if (item !== true && item.getAttribute && item.getAttribute('role') === 'menuitem') {
+      await sleep(rand(250, 500));
+      item.click();
+      // Some versions ask to confirm
+      const confirmBtn = await waitFor(() => {
+        for (const d of document.querySelectorAll('[role="dialog"]')) {
+          const b = visible(d) && findButton(d, [...TXT.confirm, ...TXT.unfollow]);
+          if (b) return b;
+        }
+        return null;
+      }, 2000, 200);
+      if (confirmBtn) { await sleep(rand(300, 600)); confirmBtn.click(); await sleep(800); }
+    }
+    await sleep(500);
+    if (blockedWarning()) throw new Error('STOP: Facebook cảnh báo thao tác quá nhanh / tạm chặn tính năng');
+    return { ok: true, msg: 'Đã bỏ theo dõi' };
+  }
+
   // ---------- Mode 1: on the friend's profile page ----------
-  async function unfriendHere() {
+  async function unfriendHere(kind) {
     if (/checkpoint|login/.test(location.href)) throw new Error('STOP: Facebook yêu cầu xác minh/đăng nhập');
     const main = await waitFor(() => document.querySelector('[role="main"]'), 15000);
     if (!main) return { ok: false, msg: 'Trang không tải được' };
+
+    if (kind === 'follow') {
+      const fBtn = await waitFor(() => findButton(main, TXT.followingBtn), 12000);
+      if (!fBtn) return { ok: false, msg: 'Không thấy nút "Đang theo dõi"/"Đã thích" (có thể đã bỏ theo dõi rồi)' };
+      fBtn.click();
+      return clickUnfollow(fBtn);
+    }
 
     const friendsBtn = await waitFor(() => findButton(main, TXT.friendsBtn), 12000);
     if (!friendsBtn) return { ok: false, msg: 'Không thấy nút "Bạn bè" (có thể đã không còn là bạn)' };
@@ -170,7 +215,7 @@
     return null;
   }
 
-  async function unfriendInList(url) {
+  async function unfriendInList(url, kind) {
     if (/checkpoint|login/.test(location.href)) throw new Error('STOP: Facebook yêu cầu xác minh/đăng nhập');
     let found = findCardMenuButton(url);
     for (let i = 0; !found && i < 8; i++) { // card not loaded yet → scroll to load more
@@ -183,7 +228,7 @@
     await sleep(rand(250, 450));
     found = findCardMenuButton(url) || found;
     found.btn.click();
-    return clickUnfriendAndConfirm();
+    return kind === 'follow' ? clickUnfollow(found.btn) : clickUnfriendAndConfirm();
   }
 
   // ---------- Posts: delete / share removal on own profile timeline ----------
@@ -207,7 +252,9 @@
     return out;
   }
 
-  const findNextPostButton = () => postButtonCandidates().find((b) => !triedPostBtns.has(b)) || null;
+  const postKey = (info) => info.url || info.name;
+  const findNextPostButton = (skip) => postButtonCandidates()
+    .find((b) => !triedPostBtns.has(b) && !(skip && skip.has(postKey(describePost(b))))) || null;
 
   // Report what the tool sees on this page, so a user can tell us why it fails.
   async function diagnosePage() {
@@ -326,8 +373,11 @@
   @media (max-width: 760px) { #cols { grid-template-columns: 1fr; } }
   h3 { margin: 0 0 4px; font-size: 14px; color: #e4405f; }
   #plog { max-height: 160px; overflow: auto; font-size: 12px; }
+  #toast { position: fixed; left: 50%; top: 24px; transform: translateX(-50%); z-index: 2147483647; background: #1c1e21; color: #fff;
+           padding: 12px 18px; border-radius: 10px; font-size: 14px; font-weight: 600; box-shadow: 0 6px 24px rgba(0,0,0,.4); max-width: 80vw; }
 </style>
 <button id="fab" title="Xóa bạn bè & bài viết hàng loạt">🧹 Dọn dẹp FB</button>
+<div id="toast" hidden></div>
 <div id="panel" hidden>
   <header><b>Dọn dẹp Facebook</b><button id="close" class="ghost">✕</button></header>
   <div id="cols">
@@ -336,13 +386,15 @@
     <div class="sec">
       <div class="muted">Mở <b>trang cá nhân của bạn</b> (tab Bài viết). Tool sẽ lần lượt bấm "…" trên từng bài viết / bài chia sẻ → <b>Chuyển vào thùng rác</b> → xác nhận. Bài trong thùng rác được giữ 30 ngày, có thể khôi phục ở Nhật ký hoạt động.</div>
       <label class="mode"><input type="checkbox" id="pHide"><span>Bài không xóa được (vd. bài người khác đăng lên tường) thì <b>ẩn khỏi trang cá nhân</b></span></label>
-      <div class="row">Chờ giữa mỗi bài: <input id="pdmin" type="number" min="2" value="5"> – <input id="pdmax" type="number" min="2" value="10"> giây</div>
-      <div class="row">Tối đa mỗi lượt: <input id="pmax" type="number" min="1" value="50"> bài</div>
+      <div class="row">Chờ giữa mỗi bài: <input id="pdmin" type="number" min="2" value="3"> – <input id="pdmax" type="number" min="2" value="6"> giây</div>
+      <div class="row">Mỗi đợt: <input id="pmax" type="number" min="1" value="50"> bài, rồi nghỉ <input id="pbreak" type="number" min="5" value="10"> giây</div>
+      <label class="mode"><input type="checkbox" id="pAuto" checked><span><b>Tự động chạy tiếp</b> sau mỗi đợt; hết bài thì tự tải lại trang, quét và xóa tiếp cho đến khi sạch</span></label>
     </div>
     <div class="sec">
       <div class="row"><button id="pstart" class="danger">Bắt đầu xóa bài viết</button><button id="pstop">Dừng</button><button id="pdiag">🔍 Kiểm tra trang</button></div>
       <textarea id="pdiagOut" hidden readonly style="height:120px;font-size:11px"></textarea>
       <div id="pstatus" style="margin:6px 0;font-weight:600"></div>
+      <div class="muted" id="ptotal"></div>
       <div id="plog"></div>
       <div class="row"><button id="pexport">Xuất log CSV</button></div>
     </div>
@@ -350,8 +402,8 @@
   <div id="paneF">
   <h3>👥 Xóa bạn bè</h3>
   <div class="sec">
-    <div class="muted">Mở trang hồ sơ của bạn → tab <b>Bạn bè</b>, rồi bấm Quét.</div>
-    <div class="row"><button id="scan">Quét danh sách bạn bè</button><button id="stopScan" hidden>Dừng quét</button></div>
+    <div class="muted">Mở trang cá nhân của bạn → tab <b>Bạn bè</b> (để hủy kết bạn) hoặc mục <b>Đang theo dõi</b> (để bỏ theo dõi người & Trang), rồi bấm Quét. Có thể quét cả 2 mục, danh sách sẽ gộp lại.</div>
+    <div class="row"><button id="scan">Quét danh sách đang mở</button><button id="goFollowing">Mở mục Đang theo dõi</button><button id="stopScan" hidden>Dừng quét</button></div>
     <details><summary class="muted">Hoặc dán link hồ sơ</summary>
       <textarea id="paste" placeholder="Mỗi dòng một link hồ sơ Facebook"></textarea>
       <button id="addPaste">Thêm vào danh sách</button>
@@ -365,7 +417,7 @@
   </div>
   <div class="sec">
     <b>Cách xóa</b>
-    <label class="mode"><input type="radio" name="mode" value="list" checked><span><b>Nhanh</b> — xóa thẳng trên tab Bạn bè (nút "…" của từng người)</span></label>
+    <label class="mode"><input type="radio" name="mode" value="list" checked><span><b>Nhanh</b> — xử lý thẳng trên tab Bạn bè / Đang theo dõi đang mở (nút "…" của từng người)</span></label>
     <label class="mode"><input type="radio" name="mode" value="profile"><span><b>Từng trang</b> — mở trang cá nhân từng người (chậm hơn, dùng được cho link dán vào)</span></label>
   </div>
   <div class="sec">
@@ -374,7 +426,7 @@
     <div class="muted">Khuyến nghị ≤ 30–50 người/lượt rồi nghỉ vài giờ để tránh bị Facebook tạm khóa tính năng.</div>
   </div>
   <div class="sec">
-    <div class="row"><button id="start" class="danger">Bắt đầu hủy kết bạn</button><button id="resumeBtn" class="danger" hidden>Tiếp tục</button><button id="stop">Dừng</button></div>
+    <div class="row"><button id="start" class="danger">Bắt đầu hủy kết bạn / bỏ theo dõi</button><button id="resumeBtn" class="danger" hidden>Tiếp tục</button><button id="stop">Dừng</button></div>
     <div id="status"></div>
     <div id="log"></div>
     <div class="row"><button id="export">Xuất log CSV</button></div>
@@ -401,7 +453,7 @@
     const arr = [...items.values()];
     const shown = arr.filter((i) => !f || i.name.toLowerCase().includes(f));
     $('list').innerHTML = shown.map((i) =>
-      `<label title="${esc(i.url)}"><input type="checkbox" data-url="${esc(i.url)}" ${i.checked ? 'checked' : ''}><span>${esc(i.name)}</span></label>`
+      `<label title="${esc(i.url)}"><input type="checkbox" data-url="${esc(i.url)}" ${i.checked ? 'checked' : ''}><span>${i.kind === 'follow' ? '<i style="color:#1877f2">[Theo dõi]</i> ' : ''}${esc(i.name)}</span></label>`
     ).join('');
     const sel = arr.filter((i) => i.checked).length;
     $('count').textContent = arr.length ? `Đã chọn ${sel} / ${arr.length} người${f ? ` (đang hiện ${shown.length})` : ''}` : 'Chưa có danh sách';
@@ -454,10 +506,16 @@
     }
     scanning = false;
     $('scan').disabled = false; $('stopScan').hidden = true;
-    setStatus(`Quét xong: ${items.size} người. Hãy kiểm tra và chọn người muốn hủy kết bạn.`);
+    const nf = [...items.values()].filter((i) => i.kind === 'follow').length;
+    setStatus(`Quét xong: ${items.size - nf} bạn bè, ${nf} người/Trang đang theo dõi. Hãy kiểm tra và chọn.`);
     renderList();
   };
   $('stopScan').onclick = () => { scanning = false; };
+  $('goFollowing').onclick = () => {
+    const myId = (document.cookie.match(/c_user=(\d+)/) || [])[1];
+    if (!myId) { setStatus('Không xác định được tài khoản. Hãy tự mở trang cá nhân → Bạn bè → Đang theo dõi.'); return; }
+    location.href = `${location.origin}/profile.php?id=${myId}&sk=following`;
+  };
 
   $('addPaste').onclick = () => {
     let added = 0;
@@ -479,8 +537,8 @@
 
   function startRunner(job) {
     if (job.mode === 'list') {
-      if (!isFriendsPage()) {
-        setStatus('Chế độ Nhanh cần mở tab Bạn bè trên trang cá nhân của bạn. Hãy mở tab đó rồi bấm "Tiếp tục".');
+      if (!isListPage()) {
+        setStatus('Chế độ Nhanh cần mở tab Bạn bè hoặc Đang theo dõi trên trang cá nhân của bạn. Hãy mở tab đó rồi bấm "Tiếp tục".');
         return false;
       }
       runListJob();
@@ -500,16 +558,22 @@
       return;
     }
     const mode = selectedMode();
-    if (mode === 'list' && !isFriendsPage()) {
-      setStatus('Chế độ Nhanh chỉ chạy trên tab Bạn bè. Hãy mở tab Bạn bè, hoặc chọn chế độ "Từng trang".');
+    if (mode === 'list' && !isListPage()) {
+      setStatus('Chế độ Nhanh chỉ chạy trên tab Bạn bè / Đang theo dõi. Hãy mở tab đó, hoặc chọn chế độ "Từng trang".');
       return;
+    }
+    if (mode === 'list') {
+      const need = isFollowingPage() ? 'friend' : 'follow';
+      const wrong = selected.filter((i) => (i.kind || 'friend') === need).length;
+      if (wrong && !confirm(`${wrong} mục đã chọn thuộc mục "${kindLabel(need)}" nhưng bạn đang mở mục "${kindLabel(need === 'follow' ? 'friend' : 'follow')}".\nChế độ Nhanh sẽ không tìm thấy các mục đó (nên dùng chế độ "Từng trang"). Vẫn tiếp tục?`)) return;
     }
     const { dmin, dmax, max } = readSettings();
     const n = Math.min(max, selected.length);
-    if (!confirm(`Hủy kết bạn ${n} người?\n\nThao tác này KHÔNG thể hoàn tác tự động. Chờ ${dmin}–${dmax} giây giữa mỗi người.\nĐừng đóng tab này trong lúc chạy.`)) return;
+    const nFollow = selected.slice(0, n).filter((i) => i.kind === 'follow').length;
+    if (!confirm(`Xử lý ${n} mục: hủy kết bạn ${n - nFollow} người, bỏ theo dõi ${nFollow} người/Trang?\n\nThao tác này KHÔNG thể hoàn tác tự động. Chờ ${dmin}–${dmax} giây giữa mỗi người.\nĐừng đóng tab này trong lúc chạy.`)) return;
     const job = {
       running: true, awaiting: false, index: 0, done: 0, runDone: 0, log: [], mode,
-      queue: selected.map(({ url, name }) => ({ url, name })),
+      queue: selected.map(({ url, name, kind }) => ({ url, name, kind: kind || 'friend' })),
       settings: { dmin, dmax, max },
     };
     await store.set(job);
@@ -521,12 +585,12 @@
     if (!job || job.running || job.index >= job.queue.length) { renderLog(); return; }
     job.settings = readSettings();
     job.mode = selectedMode();
-    if (job.mode === 'list' && !isFriendsPage()) {
-      setStatus('Chế độ Nhanh chỉ chạy trên tab Bạn bè. Hãy mở tab Bạn bè rồi bấm "Tiếp tục", hoặc chọn chế độ "Từng trang".');
+    if (job.mode === 'list' && !isListPage()) {
+      setStatus('Chế độ Nhanh chỉ chạy trên tab Bạn bè / Đang theo dõi. Hãy mở tab đó rồi bấm "Tiếp tục", hoặc chọn chế độ "Từng trang".');
       return;
     }
     const n = Math.min(job.settings.max, job.queue.length - job.index);
-    if (!confirm(`Tiếp tục hủy kết bạn ${n} người còn lại trong danh sách cũ?`)) return;
+    if (!confirm(`Tiếp tục xử lý ${n} mục còn lại trong danh sách cũ?`)) return;
     job.running = true; job.awaiting = false; job.runDone = 0;
     await store.set(job);
     $('resumeBtn').hidden = true;
@@ -556,13 +620,124 @@
 
   // ---------- Posts tab ----------
 
+  // State lives in chrome.storage so the run survives the page reloads used to load more posts.
+  const PKEY = 'bulkDeletePostsJob';
+  const pstore = {
+    get: () => new Promise((r) => chrome.storage.local.get(PKEY, (o) => r(o[PKEY] || null))),
+    set: (v) => new Promise((r) => chrome.storage.local.set({ [PKEY]: v }, r)),
+  };
   let postRunning = false;
-  const postLog = [];
+  let postLog = [];
+  let toastTimer = null;
   const setPStatus = (t) => { $('pstatus').textContent = t; };
   const renderPLog = () => {
     $('plog').innerHTML = postLog.slice(-60).reverse().map((l) =>
       `<div class="${l.ok ? 'ok' : 'fail'}">${l.ok ? '✔' : '✖'} ${esc(l.name)} — ${esc(l.msg)}</div>`).join('');
   };
+  const renderPTotal = (job) => {
+    $('ptotal').textContent = job ? `Tổng đã xóa: ${job.total} bài · đợt hiện tại: ${job.batch}/${job.settings.batch} · đợt thứ ${job.round}` : '';
+  };
+  const baseTitle = document.title;
+  function notify(msg, sticky = false) {
+    setPStatus(msg);
+    $('toast').textContent = '🧹 ' + msg;
+    $('toast').hidden = false;
+    clearTimeout(toastTimer);
+    if (!sticky) toastTimer = setTimeout(() => { $('toast').hidden = true; }, 8000);
+    document.title = '🔔 ' + msg.slice(0, 40);
+    setTimeout(() => { document.title = baseTitle; }, 8000);
+  }
+  $('toast').onclick = () => { $('toast').hidden = true; };
+
+  async function waitWithStatus(ms, label) {
+    const until = Date.now() + ms;
+    while (postRunning && Date.now() < until) {
+      setPStatus(`${label} ${Math.ceil((until - Date.now()) / 1000)}s...`);
+      await sleep(500);
+    }
+  }
+
+  // Scroll down (and once back to top) looking for a post not yet handled.
+  async function findPostWithScroll(skip) {
+    let btn = findNextPostButton(skip);
+    for (let i = 0; !btn && postRunning && i < 8; i++) {
+      setPStatus('Đang quét để tìm thêm bài...');
+      if (i === 4) window.scrollTo(0, 0); else window.scrollTo(0, document.documentElement.scrollHeight);
+      await sleep(rand(1500, 2500));
+      btn = findNextPostButton(skip);
+    }
+    return btn;
+  }
+
+  async function finishPosts(job, msg) {
+    postRunning = false;
+    if (job) { job.running = false; await pstore.set(job); renderPTotal(job); }
+    $('pstart').disabled = false;
+    openPanel();
+    notify(msg, true);
+  }
+
+  async function runPostJob() {
+    let job = await pstore.get();
+    if (!job || !job.running) return;
+    postRunning = true;
+    $('pstart').disabled = true;
+    openPanel();
+    postLog = job.log || [];
+    renderPLog(); renderPTotal(job);
+    const skip = new Set(job.skip || []);
+    let misses = 0;
+    while (postRunning) {
+      const btn = await findPostWithScroll(skip);
+      if (!postRunning) break;
+      if (!btn) {
+        if (job.settings.auto && job.emptyReloads < 2) {
+          job.emptyReloads++;
+          await pstore.set(job);
+          notify(`Không thấy bài mới — tải lại trang để quét tiếp (lần ${job.emptyReloads}/2)...`);
+          await waitWithStatus(4000, 'Tải lại trang sau');
+          if (!postRunning) break;
+          location.reload();
+          return;
+        }
+        await finishPosts(job, `✅ Hoàn tất: đã hết bài để xóa. Tổng cộng đã xóa ${job.total} bài.`);
+        return;
+      }
+      triedPostBtns.add(btn);
+      const info = describePost(btn);
+      setPStatus(`(Đợt ${job.round}: ${job.batch + 1}/${job.settings.batch}) Đang xóa: ${info.name.slice(0, 40)}...`);
+      let res;
+      try { res = await deleteOnePost(btn, job.settings.allowHide); } catch (e) { res = { ok: false, msg: e.message }; }
+
+      job = (await pstore.get()) || job;
+      if (!job.running) { postRunning = false; break; } // Stop pressed meanwhile
+      job.log = [...(job.log || []), { name: info.name, url: info.url, ok: res.ok, msg: res.msg, at: Date.now() }].slice(-500);
+      if (res.ok) { job.total++; job.batch++; job.emptyReloads = 0; misses = 0; }
+      else { skip.add(postKey(info)); job.skip = [...skip].slice(-1000); misses++; }
+      await pstore.set(job);
+      postLog = job.log; renderPLog(); renderPTotal(job);
+
+      if (res.msg.startsWith('STOP')) { await finishPosts(job, '⛔ Đã dừng: Facebook cảnh báo/yêu cầu xác minh. Hãy nghỉ vài giờ rồi chạy tiếp.'); return; }
+      if (misses >= 10) { await finishPosts(job, `⛔ Dừng: 10 bài liên tiếp không xóa được. Đã xóa ${job.total} bài. Bấm "🔍 Kiểm tra trang" để xem nguyên nhân.`); return; }
+
+      if (job.batch >= job.settings.batch) {
+        if (!job.settings.auto) { await finishPosts(job, `Đã xóa đủ ${job.batch} bài của đợt này (tổng ${job.total}).`); return; }
+        notify(`Xong đợt ${job.round}: đã xóa ${job.batch} bài (tổng ${job.total}). Nghỉ ${job.settings.breakSec}s rồi tự chạy tiếp...`);
+        await waitWithStatus(job.settings.breakSec * 1000, `Nghỉ giữa đợt — chạy tiếp sau`);
+        job = (await pstore.get()) || job;
+        if (!postRunning || !job.running) break;
+        job.batch = 0; job.round++;
+        await pstore.set(job);
+        renderPTotal(job);
+        notify(`Bắt đầu đợt ${job.round} — tiếp tục quét và xóa...`);
+        continue;
+      }
+      await waitWithStatus(rand(job.settings.dmin, job.settings.dmax) * 1000, `Đã xóa ${job.batch}/${job.settings.batch} (tổng ${job.total}). Bài tiếp theo sau`);
+    }
+    // Stopped by the user
+    job = (await pstore.get()) || job;
+    await finishPosts(job, `Đã dừng. Tổng cộng đã xóa ${job.total} bài.`);
+  }
 
   $('pstart').onclick = async () => {
     if (postRunning) return;
@@ -574,56 +749,48 @@
       await sleep(2000);
     }
     if (!findNextPostButton()) { setPStatus('Không thấy bài viết nào (nút "…" của bài). Hãy cuộn xuống phần bài viết rồi thử lại, hoặc bấm "🔍 Kiểm tra trang" và gửi kết quả cho người hỗ trợ.'); return; }
-    const dmin = Math.max(2, +$('pdmin').value || 5);
-    const dmax = Math.max(dmin, +$('pdmax').value || 10);
-    const max = Math.max(1, +$('pmax').value || 50);
+    const dmin = Math.max(2, +$('pdmin').value || 3);
+    const dmax = Math.max(dmin, +$('pdmax').value || 6);
+    const batch = Math.max(1, +$('pmax').value || 50);
+    const breakSec = Math.max(5, +$('pbreak').value || 10);
+    const auto = $('pAuto').checked;
     const allowHide = $('pHide').checked;
-    if (!confirm(`Xóa tối đa ${max} bài viết / bài chia sẻ trên trang cá nhân này?\n\nBài sẽ được chuyển vào thùng rác (khôi phục được trong 30 ngày). Chờ ${dmin}–${dmax} giây giữa mỗi bài.\nĐừng đóng hay chuyển trang trong lúc chạy.`)) return;
-
-    postRunning = true;
-    $('pstart').disabled = true;
-    let done = 0, misses = 0;
-    try {
-      while (postRunning && done < max) {
-        let btn = findNextPostButton();
-        for (let i = 0; !btn && postRunning && i < 6; i++) { // load more posts
-          setPStatus('Đang cuộn để tải thêm bài...');
-          window.scrollTo(0, document.documentElement.scrollHeight);
-          await sleep(rand(1500, 2500));
-          btn = findNextPostButton();
-        }
-        if (!btn) { setPStatus(`Hết bài để xóa. Đã xóa ${done} bài.`); break; }
-        if (!postRunning) break;
-        triedPostBtns.add(btn);
-        const info = describePost(btn);
-        setPStatus(`(${done + 1}/${max}) Đang xóa: ${info.name.slice(0, 40)}...`);
-        let res;
-        try { res = await deleteOnePost(btn, allowHide); } catch (e) { res = { ok: false, msg: e.message }; }
-        postLog.push({ name: info.name, url: info.url, ok: res.ok, msg: res.msg, at: Date.now() });
-        renderPLog();
-        if (res.msg.startsWith('STOP')) { setPStatus('Đã dừng: Facebook cảnh báo/yêu cầu xác minh. Hãy nghỉ vài giờ rồi chạy tiếp.'); break; }
-        if (res.ok) { done++; misses = 0; } else if (++misses >= 10) { setPStatus('Dừng: 10 bài liên tiếp không xóa được. Kiểm tra lại giao diện/ngôn ngữ Facebook.'); break; }
-        if (!postRunning || done >= max) break;
-        const until = Date.now() + rand(dmin, dmax) * 1000;
-        while (postRunning && Date.now() < until) {
-          setPStatus(`Đã xóa ${done}/${max}. Bài tiếp theo sau ${Math.ceil((until - Date.now()) / 1000)}s...`);
-          await sleep(500);
-        }
-      }
-      if (done >= max) setPStatus(`Đã đủ ${max} bài cho lượt này. Nên nghỉ một lúc rồi chạy tiếp.`);
-      else if (!postRunning) setPStatus(`Đã dừng. Đã xóa ${done} bài.`);
-    } finally {
-      postRunning = false;
-      $('pstart').disabled = false;
-    }
+    if (!confirm(auto
+      ? `Xóa TẤT CẢ bài viết / bài chia sẻ trên trang cá nhân này?\n\nMỗi đợt ${batch} bài, nghỉ ${breakSec} giây rồi tự chạy tiếp cho đến khi hết bài. Chờ ${dmin}–${dmax} giây giữa mỗi bài.\nBài được chuyển vào thùng rác (khôi phục được trong 30 ngày).\nĐừng đóng tab này trong lúc chạy.`
+      : `Xóa ${batch} bài viết / bài chia sẻ trên trang cá nhân này?\n\nBài được chuyển vào thùng rác (khôi phục được trong 30 ngày). Chờ ${dmin}–${dmax} giây giữa mỗi bài.`)) return;
+    await pstore.set({
+      running: true, path: location.pathname + location.search, total: 0, batch: 0, round: 1, emptyReloads: 0,
+      skip: [], log: [], settings: { dmin, dmax, batch, breakSec, auto, allowHide },
+    });
+    runPostJob();
   };
+
+  // After a reload in the middle of a run: continue automatically.
+  async function resumePosts() {
+    const job = await pstore.get();
+    if (!job) return;
+    postLog = job.log || []; renderPLog(); renderPTotal(job);
+    if (!job.running) return;
+    if (location.pathname + location.search !== job.path) { job.running = false; await pstore.set(job); return; }
+    openPanel();
+    notify('Đã tải lại trang — tiếp tục quét và xóa bài...');
+    await sleep(4000); // let the timeline render
+    runPostJob();
+  }
+
   $('pdiag').onclick = async () => {
     $('pdiagOut').hidden = false;
     $('pdiagOut').value = 'Đang kiểm tra...';
     try { $('pdiagOut').value = await diagnosePage(); } catch (e) { $('pdiagOut').value = 'Lỗi: ' + e.message; }
     $('pdiagOut').select();
   };
-  $('pstop').onclick = () => { postRunning = false; setPStatus('Đang dừng...'); };
+  $('pstop').onclick = async () => {
+    postRunning = false;
+    const job = await pstore.get();
+    if (job && job.running) { job.running = false; await pstore.set(job); }
+    $('pstart').disabled = false;
+    setPStatus('Đang dừng...');
+  };
   $('pexport').onclick = () => {
     if (!postLog.length) { setPStatus('Chưa có log.'); return; }
     const q = (s) => `"${String(s).replace(/"/g, '""')}"`;
@@ -686,9 +853,9 @@
     while (job && job.running) {
       if (runLimitReached(job)) { await finishJob(job); return; }
       const item = job.queue[job.index];
-      setStatus(`(${(job.runDone || 0) + 1}/${Math.min(job.settings.max, job.queue.length - job.index + (job.runDone || 0))}) Đang xóa ${item.name}...`);
+      setStatus(`(${(job.runDone || 0) + 1}/${Math.min(job.settings.max, job.queue.length - job.index + (job.runDone || 0))}) ${item.kind === 'follow' ? 'Đang bỏ theo dõi' : 'Đang xóa'} ${item.name}...`);
       let res;
-      try { res = await unfriendInList(item.url); } catch (e) { res = { ok: false, msg: e.message }; }
+      try { res = await unfriendInList(item.url, item.kind); } catch (e) { res = { ok: false, msg: e.message }; }
       job = await recordResult(item, res);
       if (!job) return;
       if (res.ok) { items.delete(item.url); renderList(); }
@@ -719,7 +886,7 @@
     if (!job || !job.running) return;
     openPanel();
     if (job.mode === 'list') {
-      if (isFriendsPage()) { runListJob(); return; }
+      if (isListPage()) { runListJob(); return; }
       job.running = false;
       await store.set(job);
       renderLog();
@@ -730,11 +897,12 @@
     setStatus(`Đang xử lý: ${item.name}...`);
     await sleep(rand(800, 1500)); // let the profile page settle (waitFor handles the rest)
     let res;
-    try { res = await unfriendHere(); } catch (e) { res = { ok: false, msg: e.message }; }
+    try { res = await unfriendHere(item.kind); } catch (e) { res = { ok: false, msg: e.message }; }
     const updated = await recordResult(item, res);
     if (updated) await goNext(updated);
   }
 
   console.log('[Xóa bạn hàng loạt] đã sẵn sàng');
   resume();
+  resumePosts();
 })();
