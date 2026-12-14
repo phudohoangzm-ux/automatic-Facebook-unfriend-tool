@@ -136,8 +136,12 @@
     return null;
   }
 
-  const blockedWarning = () => [...document.querySelectorAll('[role="dialog"], [role="alertdialog"]')]
-    .some((d) => visible(d) && BLOCKED_RE.test(d.innerText || ''));
+  const allDialogs = () => [...document.querySelectorAll('[role="dialog"], [role="alertdialog"]')];
+  // Dialogs already open before an action (chat windows, etc.) must not count: a chat message
+  // containing "quá nhanh" used to stop the whole run after a few people.
+  const snapshotDialogs = () => new Set(allDialogs().filter(visible));
+  const blockedWarning = (before = new Set()) => allDialogs()
+    .some((d) => !before.has(d) && visible(d) && BLOCKED_RE.test(d.innerText || ''));
 
   const pressEscape = () => {
     const targets = new Set([document.activeElement, ...document.querySelectorAll('[role="menu"]'), document]);
@@ -146,9 +150,19 @@
     }
   };
   const menuOpen = () => [...document.querySelectorAll('[role="menuitem"]')].some(visible);
+  const confirmOpen = () => !!findConfirmButton();
+  // A menu or confirm dialog left open by the previous person blocks every next click.
+  async function closeLeftovers() {
+    for (let i = 0; i < 3 && (menuOpen() || confirmOpen()); i++) {
+      const cancel = confirmOpen() && [...document.querySelectorAll('[role="dialog"]')]
+        .map((d) => findButton(d, ['Hủy', 'Cancel', 'Đóng', 'Close'])).find(Boolean);
+      if (cancel) cancel.click(); else pressEscape();
+      await waitFor(() => !menuOpen() && !confirmOpen(), 2000, 200);
+    }
+  }
 
   // Menu "Hủy kết bạn" → dialog "Xác nhận". Shared by both modes.
-  async function clickUnfriendAndConfirm() {
+  async function clickUnfriendAndConfirm(before = snapshotDialogs()) {
     const item = await waitFor(findUnfriendMenuItem, 5000, 200);
     if (!item) { pressEscape(); return { ok: false, msg: 'Không thấy mục "Hủy kết bạn" trong menu' }; }
     await sleep(rand(250, 500));
@@ -160,8 +174,12 @@
     confirmBtn.click();
 
     await waitFor(() => !confirmBtn.isConnected || !visible(confirmBtn), 4000, 200);
-    await sleep(500);
-    if (blockedWarning()) throw new Error('STOP: Facebook cảnh báo thao tác quá nhanh / tạm chặn tính năng');
+    await sleep(800);
+    if (blockedWarning(before)) throw new Error('STOP: Facebook cảnh báo thao tác quá nhanh / tạm chặn tính năng');
+    if (confirmBtn.isConnected && visible(confirmBtn)) { // dialog never closed → not unfriended
+      await closeLeftovers();
+      return { ok: false, msg: 'Bấm "Xác nhận" nhưng hộp thoại không đóng' };
+    }
     return { ok: true, msg: 'Đã hủy kết bạn' };
   }
 
@@ -170,7 +188,7 @@
     .find((el) => visible(el) && labels.some((t) => norm(el.innerText).startsWith(t)));
 
   // Called right after clicking the "Đang theo dõi"/"…" button.
-  async function clickUnfollow(btn) {
+  async function clickUnfollow(btn, before = snapshotDialogs()) {
     // Either a menu opens ("Bỏ theo dõi"), or the button itself toggles to "Theo dõi".
     const item = await waitFor(() => findMenuItemByText(TXT.unfollow)
       || (btn && (!btn.isConnected || TXT.followAgain.includes(norm(btn.innerText)) || TXT.followAgain.includes(norm(btn.getAttribute('aria-label'))))), 5000, 200);
@@ -189,7 +207,7 @@
       if (confirmBtn) { await sleep(rand(300, 600)); confirmBtn.click(); await sleep(800); }
     }
     await sleep(500);
-    if (blockedWarning()) throw new Error('STOP: Facebook cảnh báo thao tác quá nhanh / tạm chặn tính năng');
+    if (blockedWarning(before)) throw new Error('STOP: Facebook cảnh báo thao tác quá nhanh / tạm chặn tính năng');
     return { ok: true, msg: 'Đã bỏ theo dõi' };
   }
 
@@ -197,19 +215,23 @@
   async function unfriendHere(kind) {
     if (/checkpoint|login/.test(location.href)) throw new Error('STOP: Facebook yêu cầu xác minh/đăng nhập');
     const main = await waitFor(() => document.querySelector('[role="main"]'), 15000);
+    await closeLeftovers();
     if (!main) return { ok: false, msg: 'Trang không tải được' };
 
     if (kind === 'follow') {
       const fBtn = await waitFor(() => findButton(main, TXT.followingBtn), 12000);
       if (!fBtn) return { ok: false, msg: 'Không thấy nút "Đang theo dõi"/"Đã thích" (có thể đã bỏ theo dõi rồi)' };
+      const before = snapshotDialogs();
       fBtn.click();
-      return clickUnfollow(fBtn);
+      return clickUnfollow(fBtn, before);
     }
 
     const friendsBtn = await waitFor(() => findButton(main, TXT.friendsBtn), 12000);
     if (!friendsBtn) return { ok: false, msg: 'Không thấy nút "Bạn bè" (có thể đã không còn là bạn)' };
+    const before = snapshotDialogs();
     friendsBtn.click();
-    return clickUnfriendAndConfirm();
+    if (!await waitFor(menuOpen, 4000, 200) && friendsBtn.isConnected) friendsBtn.click(); // one retry
+    return clickUnfriendAndConfirm(before);
   }
 
   // ---------- Mode 2: straight from the friends list ("..." on each card) ----------
@@ -221,8 +243,11 @@
       for (let i = 0; i < 12; i++) {
         el = el.parentElement;
         if (!el || el === main) break;
-        // Went past the card if this container also holds another person's link
+        // Went past the card if this container also holds another person's avatar link.
+        // (Plain text links — workplace/school Pages, "bạn chung" — are part of the same card;
+        // counting them used to make the "…" button unreachable for many people.)
         const hasOthers = [...el.querySelectorAll('a[href]')].some((x) => {
+          if (!x.querySelector('img, image, svg')) return false;
           const u = toProfileUrl(x.getAttribute('href'));
           return u && u !== url;
         });
@@ -244,11 +269,16 @@
       found = findCardMenuButton(url);
     }
     if (!found) return { ok: false, msg: 'Không thấy người này trong danh sách đang mở' };
+    await closeLeftovers();
     found.anchor.scrollIntoView({ block: 'center' });
     await sleep(rand(250, 450));
     found = findCardMenuButton(url) || found;
+    const before = snapshotDialogs();
     found.btn.click();
-    return kind === 'follow' ? clickUnfollow(found.btn) : clickUnfriendAndConfirm();
+    if (kind !== 'follow' && !await waitFor(menuOpen, 4000, 200) && found.btn.isConnected) {
+      found.btn.click(); // menu didn't open (click swallowed while the list re-rendered) → retry once
+    }
+    return kind === 'follow' ? clickUnfollow(found.btn, before) : clickUnfriendAndConfirm(before);
   }
 
   // ---------- Posts: delete / share removal on own profile timeline ----------
@@ -456,8 +486,8 @@
     </details>
   </div>
   <div class="sec">
-    <input id="filter" type="text" placeholder="Lọc theo tên...">
-    <div class="row"><button id="all">Chọn tất cả (đang lọc)</button><button id="none">Bỏ chọn hết</button></div>
+    <div class="row" style="flex-wrap:nowrap"><input id="filter" type="text" placeholder="Lọc theo tên (đừng dán link vào đây)"><button id="clearFilter" title="Xóa ô lọc">✕</button></div>
+    <div class="row"><button id="all">Chọn tất cả</button><button id="none">Bỏ chọn hết</button></div>
     <div class="muted" id="count">Chưa có danh sách</div>
     <div id="list"></div>
   </div>
@@ -468,8 +498,9 @@
   </div>
   <div class="sec">
     <div class="row">Chờ giữa mỗi người: <input id="dmin" type="number" min="2" value="8"> – <input id="dmax" type="number" min="2" value="15"> giây</div>
-    <div class="row">Tối đa mỗi lượt: <input id="max" type="number" min="1" value="30"> người</div>
-    <div class="muted">Khuyến nghị ≤ 30–50 người/lượt rồi nghỉ vài giờ để tránh bị Facebook tạm khóa tính năng.</div>
+    <div class="row">Mỗi đợt: <input id="max" type="number" min="1" value="30"> người, rồi nghỉ <input id="fbreak" type="number" min="5" value="10"> giây</div>
+    <label class="mode"><input type="checkbox" id="fAuto" checked><span><b>Tự động chạy tiếp</b> sau mỗi đợt; hết danh sách thì tự quét lại tab đang mở và xóa tiếp cho đến khi hết (chỉ chế độ Nhanh)</span></label>
+    <div class="muted">Xóa quá nhiều trong thời gian ngắn có thể bị Facebook tạm khóa tính năng — khi đó tool tự dừng.</div>
   </div>
   <div class="sec">
     <div class="row"><button id="start" class="danger">Bắt đầu hủy kết bạn / bỏ theo dõi</button><button id="resumeBtn" class="danger" hidden>Tiếp tục</button><button id="stop">Dừng</button></div>
@@ -497,12 +528,19 @@
   function renderList() {
     const f = norm($('filter').value).toLowerCase();
     const arr = [...items.values()];
-    const shown = arr.filter((i) => !f || i.name.toLowerCase().includes(f));
+    const shown = arr.filter((i) => matchesFilter(i, f));
     $('list').innerHTML = shown.map((i) =>
       `<label title="${esc(i.url)}"><input type="checkbox" data-url="${esc(i.url)}" ${i.checked ? 'checked' : ''}><span>${i.kind === 'follow' ? '<i style="color:#1877f2">[Theo dõi]</i> ' : ''}${esc(i.name)}</span></label>`
     ).join('');
     const sel = arr.filter((i) => i.checked).length;
     $('count').textContent = arr.length ? `Đã chọn ${sel} / ${arr.length} người${f ? ` (đang hiện ${shown.length})` : ''}` : 'Chưa có danh sách';
+    if (f && /^https?:|facebook\.com|profile\.php/.test(f)) {
+      $('count').textContent += ' — Ô lọc đang chứa link! Bấm ✕ để xóa; muốn thêm link thì dùng mục "Hoặc dán link hồ sơ".';
+    }
+  }
+  function matchesFilter(i, f) {
+    if (!f) return true;
+    return i.name.toLowerCase().includes(f) || i.url.toLowerCase().includes(f.replace(/^https?:\/\/(www\.|web\.|m\.)?facebook\.com/, ''));
   }
 
   async function renderLog() {
@@ -532,24 +570,41 @@
     if (it) it.checked = e.target.checked;
     renderList();
   };
+  $('clearFilter').onclick = () => { $('filter').value = ''; renderList(); };
   $('all').onclick = () => {
     const f = norm($('filter').value).toLowerCase();
-    for (const i of items.values()) if (!f || i.name.toLowerCase().includes(f)) i.checked = true;
+    let shown = [...items.values()].filter((i) => matchesFilter(i, f));
+    if (f && !shown.length) { // filter hides everyone (e.g. a link pasted into it) → select all instead
+      $('filter').value = '';
+      shown = [...items.values()];
+      setStatus('Ô lọc không khớp ai nên đã xóa ô lọc và chọn tất cả.');
+    }
+    if (!items.size) setStatus('Chưa có danh sách. Hãy mở tab Bạn bè và bấm "Quét danh sách đang mở".');
+    for (const i of shown) i.checked = true;
     renderList();
   };
   $('none').onclick = () => { for (const i of items.values()) i.checked = false; renderList(); };
 
-  $('scan').onclick = async () => {
-    scanning = true;
-    $('scan').disabled = true; $('stopScan').hidden = false;
+  // Scroll the open friends/following tab to the end, collecting everyone into `into`.
+  async function scanInto(into, keepGoing = () => true) {
+    window.scrollTo(0, 0);
+    await sleep(800);
+    collect(into);
     let last = -1, stable = 0;
-    while (scanning && stable < 4) {
+    while (keepGoing() && stable < 4) {
       window.scrollTo(0, document.documentElement.scrollHeight);
       await sleep(rand(1200, 2000));
-      const n = collect(items).size;
+      const n = collect(into).size;
       setStatus(`Đang quét... đã thấy ${n} người`);
       if (n === last) stable++; else { stable = 0; last = n; }
     }
+    return into;
+  }
+
+  $('scan').onclick = async () => {
+    scanning = true;
+    $('scan').disabled = true; $('stopScan').hidden = false;
+    await scanInto(items, () => scanning);
     scanning = false;
     $('scan').disabled = false; $('stopScan').hidden = true;
     const nf = [...items.values()].filter((i) => i.kind === 'follow').length;
@@ -578,7 +633,9 @@
     const dmin = Math.max(2, +$('dmin').value || 8);
     const dmax = Math.max(dmin, +$('dmax').value || 15);
     const max = Math.max(1, +$('max').value || 30);
-    return { dmin, dmax, max };
+    const breakSec = Math.max(5, +$('fbreak').value || 10);
+    const auto = $('fAuto').checked;
+    return { dmin, dmax, max, breakSec, auto };
   }
 
   function startRunner(job) {
@@ -595,7 +652,16 @@
   }
 
   $('start').onclick = async () => {
-    const selected = [...items.values()].filter((i) => i.checked);
+    if (await postsJobRunning()) { setStatus('Đang chạy xóa bài viết — hãy bấm "Dừng" bên phần bài viết trước.'); return; }
+    let selected = [...items.values()].filter((i) => i.checked);
+    if (!selected.length && $('fAuto').checked && isListPage() && selectedMode() === 'list') {
+      const what = isFollowingPage() ? 'bỏ theo dõi TẤT CẢ người/Trang' : 'hủy kết bạn TẤT CẢ bạn bè';
+      if (!confirm(`Chưa chọn ai. Quét tab đang mở rồi ${what} trong đó?`)) return;
+      await scanInto(items);
+      for (const i of items.values()) i.checked = true;
+      renderList();
+      selected = [...items.values()].filter((i) => i.checked);
+    }
     if (!selected.length) {
       const old = await store.get();
       setStatus(old && old.index < old.queue.length
@@ -613,20 +679,25 @@
       const wrong = selected.filter((i) => (i.kind || 'friend') === need).length;
       if (wrong && !confirm(`${wrong} mục đã chọn thuộc mục "${kindLabel(need)}" nhưng bạn đang mở mục "${kindLabel(need === 'follow' ? 'friend' : 'follow')}".\nChế độ Nhanh sẽ không tìm thấy các mục đó (nên dùng chế độ "Từng trang"). Vẫn tiếp tục?`)) return;
     }
-    const { dmin, dmax, max } = readSettings();
-    const n = Math.min(max, selected.length);
-    const nFollow = selected.slice(0, n).filter((i) => i.kind === 'follow').length;
-    if (!confirm(`Xử lý ${n} mục: hủy kết bạn ${n - nFollow} người, bỏ theo dõi ${nFollow} người/Trang?\n\nThao tác này KHÔNG thể hoàn tác tự động. Chờ ${dmin}–${dmax} giây giữa mỗi người.\nĐừng đóng tab này trong lúc chạy.`)) return;
+    const settings = readSettings();
+    const { dmin, dmax, max, breakSec, auto } = settings;
+    const nFollow = selected.filter((i) => i.kind === 'follow').length;
+    const plan = auto
+      ? `Mỗi đợt ${max} người, nghỉ ${breakSec} giây rồi tự chạy tiếp${mode === 'list' ? '; hết danh sách thì tự quét lại và xóa tiếp đến khi hết' : ''}.`
+      : `Chỉ chạy 1 đợt ${Math.min(max, selected.length)} người.`;
+    if (!confirm(`Hủy kết bạn ${selected.length - nFollow} người, bỏ theo dõi ${nFollow} người/Trang?\n\n${plan}\nChờ ${dmin}–${dmax} giây giữa mỗi người. Thao tác này KHÔNG thể hoàn tác tự động.\nĐừng đóng tab này trong lúc chạy.`)) return;
     const job = {
-      running: true, awaiting: false, index: 0, done: 0, runDone: 0, log: [], mode,
+      running: true, awaiting: false, index: 0, done: 0, runDone: 0, round: 1, emptyRescans: 0, log: [], mode,
+      path: location.pathname + location.search,
       queue: selected.map(({ url, name, kind }) => ({ url, name, kind: kind || 'friend' })),
-      settings: { dmin, dmax, max },
+      settings,
     };
     await store.set(job);
     startRunner(job);
   };
 
   $('resumeBtn').onclick = async () => {
+    if (await postsJobRunning()) { setStatus('Đang chạy xóa bài viết — hãy bấm "Dừng" bên phần bài viết trước.'); return; }
     const job = await store.get();
     if (!job || job.running || job.index >= job.queue.length) { renderLog(); return; }
     job.settings = readSettings();
@@ -791,6 +862,8 @@
 
   $('pstart').onclick = async () => {
     if (postRunning) return;
+    const fj = await store.get();
+    if (fj && fj.running) { setPStatus('Đang chạy xóa bạn bè — hãy bấm "Dừng" bên phần bạn bè trước.'); return; }
     const main = document.querySelector('[role="main"]') || document.body;
     const ownProfile = !!findButton(main, TXT.editProfile);
     if (!ownProfile && !confirm('Có vẻ đây KHÔNG phải trang cá nhân của bạn (không thấy nút "Chỉnh sửa trang cá nhân").\nVẫn tiếp tục?')) return;
@@ -857,17 +930,55 @@
   };
 
   // ---------- Job runner ----------
-  const runLimitReached = (job) => job.index >= job.queue.length || (job.runDone || 0) >= job.settings.max;
+  const queueDone = (job) => job.index >= job.queue.length;
+  const batchDone = (job) => (job.runDone || 0) >= job.settings.max;
+  const runLimitReached = (job) => queueDone(job) || batchDone(job);
+  const postsJobRunning = () => new Promise((r) =>
+    chrome.storage.local.get('bulkDeletePostsJob', (o) => r(!!(o.bulkDeletePostsJob && o.bulkDeletePostsJob.running))));
 
-  async function finishJob(job) {
+  async function finishJob(job, msg) {
     job.running = false; job.awaiting = false;
     await store.set(job);
     openPanel();
     await renderLog();
     const left = job.queue.length - job.index;
-    setStatus(left > 0
-      ? `Đã đủ ${job.settings.max} người cho lượt này. Còn ${left} người — nên nghỉ vài giờ rồi bấm "Tiếp tục".`
-      : `Hoàn tất: ${job.done} thành công / ${job.log.length} đã xử lý.`);
+    msg = msg || (left > 0
+      ? `Đã xong đợt ${job.settings.max} người. Còn ${left} người — bấm "Tiếp tục" để chạy tiếp.`
+      : `✅ Hoàn tất: ${job.done} thành công / ${job.log.length} đã xử lý.`);
+    setStatus(msg);
+    notify(msg, true);
+  }
+
+  // Between batches: rest, then start the next batch. Returns the fresh job, or null if stopped.
+  async function batchBreak(job) {
+    notify(`Xong đợt ${job.round || 1}: đã xử lý ${job.runDone} người (tổng ${job.done}). Nghỉ ${job.settings.breakSec}s rồi tự chạy tiếp...`);
+    await countdown(job.settings.breakSec * 1000, 'Nghỉ giữa đợt — chạy tiếp');
+    job = await store.get();
+    if (!job || !job.running) return null;
+    job.runDone = 0; job.round = (job.round || 1) + 1;
+    await store.set(job);
+    return job;
+  }
+
+  // List mode, queue finished: scan the open tab again and queue everyone not handled yet.
+  async function rescanAppend(job) {
+    setStatus('Hết danh sách — đang quét lại để tìm người còn lại...');
+    // Skip people already done or still queued; people that failed get one more try.
+    const fails = new Map();
+    for (const l of job.log) if (!l.ok) fails.set(l.url, (fails.get(l.url) || 0) + 1);
+    const handled = new Set([
+      ...job.log.filter((l) => l.ok || fails.get(l.url) >= 2).map((l) => l.url),
+      ...job.queue.slice(job.index).map((q) => q.url),
+    ]);
+    const found = await scanInto(new Map(), () => true);
+    const fresh = [...found.values()].filter((i) => !handled.has(i.url));
+    const cur = await store.get();
+    if (!cur || !cur.running) return null;
+    cur.queue.push(...fresh.map(({ url, name, kind }) => ({ url, name, kind: kind || 'friend' })));
+    for (const i of fresh) items.set(i.url, { ...i, checked: true });
+    renderList();
+    await store.set(cur);
+    return { job: cur, added: fresh.length };
   }
 
   async function countdown(ms, label) {
@@ -905,7 +1016,34 @@
     $('start').disabled = true;
     let job = await store.get();
     while (job && job.running) {
-      if (runLimitReached(job)) { await finishJob(job); return; }
+      if (queueDone(job)) {
+        if (!job.settings.auto) { await finishJob(job); return; }
+        const r = await rescanAppend(job);
+        if (!r) return; // stopped
+        job = r.job;
+        if (!r.added) {
+          if ((job.emptyRescans || 0) < 1) { // the list may be stale: reload once and look again
+            job.emptyRescans = (job.emptyRescans || 0) + 1;
+            await store.set(job);
+            notify('Không thấy ai mới — tải lại trang để quét lần cuối...');
+            await sleep(3000);
+            location.reload();
+            return;
+          }
+          await finishJob(job, `✅ Hoàn tất: đã hết để xóa. Tổng cộng ${job.done} thành công / ${job.log.length} đã xử lý.`);
+          return;
+        }
+        job.emptyRescans = 0;
+        await store.set(job);
+        notify(`Quét lại thấy thêm ${r.added} người — tiếp tục xóa...`);
+        continue;
+      }
+      if (batchDone(job)) {
+        if (!job.settings.auto) { await finishJob(job); return; }
+        job = await batchBreak(job);
+        if (!job) return;
+        continue;
+      }
       const item = job.queue[job.index];
       setStatus(`(${(job.runDone || 0) + 1}/${Math.min(job.settings.max, job.queue.length - job.index + (job.runDone || 0))}) ${item.kind === 'follow' ? 'Đang bỏ theo dõi' : 'Đang xóa'} ${item.name}...`);
       let res;
@@ -914,15 +1052,22 @@
       if (!job) return;
       if (res.ok) { items.delete(item.url); renderList(); }
       renderLog();
-      if (runLimitReached(job)) { await finishJob(job); return; }
-      await countdown(rand(job.settings.dmin, job.settings.dmax) * 1000, `Người tiếp theo: ${job.queue[job.index].name}`);
+      if (!runLimitReached(job)) {
+        await countdown(rand(job.settings.dmin, job.settings.dmax) * 1000, `Đợt ${job.round || 1}: ${job.runDone}/${job.settings.max} · Người tiếp theo: ${job.queue[job.index].name}`);
+      }
       job = await store.get();
     }
   }
 
   // Mode "profile": open each friend's page (state survives navigation via chrome.storage).
   async function goNext(job, first = false) {
-    if (runLimitReached(job)) { await finishJob(job); return; }
+    if (queueDone(job)) { await finishJob(job); return; }
+    if (batchDone(job)) {
+      if (!job.settings.auto) { await finishJob(job); return; }
+      job = await batchBreak(job);
+      if (!job) return;
+      first = true;
+    }
     renderLog();
     const next = job.queue[job.index];
     const wait = first ? 1000 : rand(job.settings.dmin, job.settings.dmax) * 1000;
@@ -943,7 +1088,8 @@
       if (isListPage()) { runListJob(); return; }
       job.running = false;
       await store.set(job);
-      renderLog();
+      await renderLog();
+      setStatus('Đã dừng vì trang không còn ở tab Bạn bè / Đang theo dõi. Mở lại tab đó rồi bấm "Tiếp tục".');
       return;
     }
     if (!job.awaiting) { await goNext(job); return; } // was mid-countdown when page reloaded

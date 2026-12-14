@@ -10,7 +10,10 @@
 1. Vào **trang cá nhân của bạn → tab Bạn bè**.
 2. Bấm nút hồng **🧹 Dọn dẹp FB** ở góc dưới bên phải (hoặc bấm icon tiện ích trên thanh công cụ) → **Quét danh sách bạn bè**.
    - Hoặc mở "Hoặc dán link hồ sơ" để dán danh sách link cần xóa (mỗi dòng một link).
-3. Lọc theo tên, tick chọn người muốn xóa → chỉnh thời gian chờ, số người tối đa → **Bắt đầu hủy kết bạn**.
+3. Lọc theo tên (đừng dán link vào ô lọc), bấm **Chọn tất cả** hoặc tick từng người → **Bắt đầu hủy kết bạn / bỏ theo dõi**.
+   - Mỗi đợt **30 người**, nghỉ **10 giây** rồi tự chạy tiếp. Hết danh sách thì tool tự quét lại tab đang mở (và tải lại trang 1 lần) để xóa tiếp đến khi hết, rồi thông báo hoàn tất.
+   - Chưa chọn ai mà bấm Bắt đầu (đang bật "Tự động chạy tiếp") thì tool hỏi để quét và xóa tất cả trên tab đang mở.
+   - Xóa bạn bè và xóa bài viết không chạy cùng lúc: đang chạy phần này thì phải bấm Dừng trước khi chạy phần kia.
 4. Tool lần lượt mở trang từng người → "Bạn bè" → "Hủy kết bạn" → "Xác nhận". Bấm **Dừng** bất cứ lúc nào.
 5. Bấm **Xuất log CSV** để lưu danh sách đã xóa.
 
