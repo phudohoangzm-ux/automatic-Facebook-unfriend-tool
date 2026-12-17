@@ -40,10 +40,30 @@
       chrome.runtime.sendMessage({ type: 'sleep', ms }, () => { void chrome.runtime.lastError; finish(); });
     } catch { setTimeout(finish, ms); }
   });
+  // page-hook.js (page world) keeps Facebook's own UI running in a hidden tab while a job
+  // is active: it needs the flag on <html> and a "tick" from us to run its queued frames/timers.
+  const tickPage = () => document.dispatchEvent(new CustomEvent('__bulkUnfriendTick'));
+  const setPageActive = (on) => {
+    if (on) document.documentElement.setAttribute('data-bulk-unfriend-active', '1');
+    else document.documentElement.removeAttribute('data-bulk-unfriend-active');
+  };
+  const refreshPageActive = () => chrome.storage.local.get(['bulkUnfriendJob', 'bulkDeletePostsJob'], (o) => {
+    setPageActive(!!((o.bulkUnfriendJob && o.bulkUnfriendJob.running) || (o.bulkDeletePostsJob && o.bulkDeletePostsJob.running)));
+  });
+  refreshPageActive();
+  chrome.storage.onChanged.addListener((ch, area) => {
+    if (area === 'local' && (ch.bulkUnfriendJob || ch.bulkDeletePostsJob)) refreshPageActive();
+  });
+
   async function sleep(ms) {
     if (!document.hidden) return new Promise((r) => setTimeout(r, ms));
     const end = Date.now() + ms;
-    while (Date.now() < end) await bgSleep(Math.min(20000, end - Date.now()));
+    // Short waits = an action is in progress → wake the page often so menus/dialogs open and close.
+    const chunk = ms <= 5000 ? 100 : 20000;
+    while (Date.now() < end) {
+      await bgSleep(Math.min(chunk, end - Date.now()));
+      tickPage();
+    }
   }
   const rand = (a, b) => Math.floor(a + Math.random() * (b - a + 1));
   const norm = (s) => (s || '').replace(/\s+/g, ' ').trim();
@@ -100,6 +120,34 @@
     return ids;
   }
 
+  // "Những người bạn có thể biết" (People you may know): Facebook shows these on the friends tab,
+  // mostly when the list gets short. They are not friends → never scan them.
+  const SUGGEST_REGION_RE = /có thể biết|may know|gợi ý kết bạn|friend suggestions|suggested for you|gợi ý cho bạn/i;
+  const SUGGEST_BTN_RE = /^(thêm bạn bè|thêm bạn|kết bạn|add friend|gỡ|remove|xóa gợi ý|xoá gợi ý|hủy yêu cầu|huỷ yêu cầu|cancel request|đã gửi lời mời|request sent)$/i;
+  function isSuggestion(a, main) {
+    for (let el = a; el && el !== main; el = el.parentElement) {
+      if (SUGGEST_REGION_RE.test(el.getAttribute('aria-label') || '')) return true;
+    }
+    // Walk up to this person's card (stop before a container holding another person's avatar);
+    // a suggestion card has an "Thêm bạn bè"/"Gỡ" button, a friend card does not.
+    const url = toProfileUrl(a.getAttribute('href'));
+    let el = a;
+    for (let i = 0; i < 12; i++) {
+      el = el.parentElement;
+      if (!el || el === main) break;
+      const hasOthers = [...el.querySelectorAll('a[href]')].some((x) => {
+        if (!x.querySelector('img, image, svg')) return false;
+        const u = toProfileUrl(x.getAttribute('href'));
+        return u && u !== url;
+      });
+      if (hasOthers) break;
+      for (const b of el.querySelectorAll('[role="button"], button')) {
+        if (SUGGEST_BTN_RE.test(norm(b.getAttribute('aria-label'))) || SUGGEST_BTN_RE.test(norm(b.innerText))) return true;
+      }
+    }
+    return false;
+  }
+
   function collect(into) {
     const main = document.querySelector('[role="main"]') || document.body;
     const own = ownIdentifiers();
@@ -109,6 +157,7 @@
       if (!name || name.length > 80 || /bạn chung|mutual/i.test(name)) continue;
       const url = toProfileUrl(a.getAttribute('href'));
       if (!url || own.has(url) || into.has(url)) continue;
+      if (kind === 'friend' && isSuggestion(a, main)) continue;
       into.set(url, { url, name, kind, checked: false });
     }
     return into;

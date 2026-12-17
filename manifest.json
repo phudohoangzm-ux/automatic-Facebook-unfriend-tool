@@ -1,13 +1,19 @@
 {
   "manifest_version": 3,
   "name": "Xóa bạn bè Facebook hàng loạt",
-  "version": "1.5.1",
+  "version": "1.5.2",
   "description": "Hủy kết bạn hàng loạt và xóa bài viết/bài chia sẻ trên trang cá nhân, có giãn cách thời gian để tránh bị Facebook hạn chế.",
   "permissions": ["storage", "scripting"],
   "host_permissions": ["https://www.facebook.com/*", "https://web.facebook.com/*"],
   "action": { "default_title": "Mở bảng Xóa bạn bè hàng loạt" },
   "background": { "service_worker": "background.js" },
   "content_scripts": [
+    {
+      "matches": ["https://www.facebook.com/*", "https://web.facebook.com/*"],
+      "js": ["page-hook.js"],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
     {
       "matches": ["https://www.facebook.com/*", "https://web.facebook.com/*"],
       "js": ["content.js"],

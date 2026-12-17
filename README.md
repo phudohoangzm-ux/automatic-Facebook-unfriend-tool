@@ -15,6 +15,7 @@
    - Chưa chọn ai mà bấm Bắt đầu (đang bật "Tự động chạy tiếp") thì tool hỏi để quét và xóa tất cả trên tab đang mở.
    - Xóa bạn bè và xóa bài viết không chạy cùng lúc: đang chạy phần này thì phải bấm Dừng trước khi chạy phần kia.
 4. Tool lần lượt mở trang từng người → "Bạn bè" → "Hủy kết bạn" → "Xác nhận". Bấm **Dừng** bất cứ lúc nào.
+   - Có thể **chuyển sang tab khác** trong lúc chạy, miễn là **không đóng tab Facebook**. Sau khi cập nhật tiện ích nhớ bấm ↻ Reload tiện ích rồi F5 lại tab Facebook.
 5. Bấm **Xuất log CSV** để lưu danh sách đã xóa.
 
 ## Bỏ theo dõi người & Trang (mục "Đang theo dõi")

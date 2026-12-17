@@ -5,6 +5,7 @@ chrome.action.onClicked.addListener(async (tab) => {
   try {
     await chrome.tabs.sendMessage(tab.id, { type: 'toggle-panel' });
   } catch {
+    try { await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ['page-hook.js'], world: 'MAIN' }); } catch {}
     await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ['content.js'] });
     try { await chrome.tabs.sendMessage(tab.id, { type: 'toggle-panel' }); } catch {}
   }
